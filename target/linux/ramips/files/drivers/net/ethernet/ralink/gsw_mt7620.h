@@ -53,7 +53,11 @@
 #define GSW_REG_MAC_P1_MCR	0x200
 
 // Global MAC control register
-#define GSW_REG_GMACCR		0x30E0
+#define GSW_REG_GMACCR		0x3FE0
+#define GMACCR_JMB_LEN_MASK	0x0F
+#define GMACCR_JMB_LEN_SHIFT	2
+// MAX_RX_PKT_LEN bits 0:1
+#define GMACCR_JMB_ENABLE	0x2
 
 #define SYSC_REG_CHIP_REV_ID	0x0c
 #define SYSC_REG_CFG1		0x14
