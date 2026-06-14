@@ -96,6 +96,26 @@ platform_check_image() {
 		return 0
 	fi
 
+	if is_gpt_dualboot; then
+		# extract boot sector from image
+		get_image "$@" | dd of=/tmp/image.bs count=63 bs=512b 2>/dev/null
+
+		if part_magic_efi /tmp/image.bs; then
+			rm -f /tmp/image.bs
+			export_partdevice_label bootpart openwrt_boot && \
+				export_partdevice_label partdev openwrt_rootfs && \
+				export_partdevice_label partdevalt openwrt_rootfs_alt || {
+					echo "Unable to determine upgrade device"
+					return 1
+				}
+			return 0
+		else
+			echo "Invalid image type"
+			rm -f /tmp/image.bs
+			return 1
+		fi
+	fi
+
 	case "$(get_magic_word "$1")" in
 		eb48|eb63) ;;
 		*)
@@ -134,11 +154,13 @@ platform_copy_config() {
 	# ONIE upgrade bundles sysupgrade.tgz into the installer itself.
 	is_onie_install && return 0
 
-	if export_partdevice partdev 1; then
+	if (is_gpt_dualboot && export_partdevice_label partdev openwrt_boot) \
+		|| export_partdevice partdev 1 ; then
+		mkdir -p /tmp/boot
 		part_magic_fat "/dev/$partdev" && parttype=vfat
-		mount -t $parttype -o rw,noatime "/dev/$partdev" /mnt
-		cp -af "$UPGRADE_BACKUP" "/mnt/$BACKUP_FILE"
-		umount /mnt
+		mount -t $parttype -o rw,noatime "/dev/$partdev" /tmp/boot
+		cp -af "$UPGRADE_BACKUP" "/tmp/boot/$BACKUP_FILE"
+		umount /tmp/boot
 	fi
 }
 
@@ -146,7 +168,30 @@ platform_do_bootloader_upgrade() {
 	local bootpart parttable=msdos
 	local diskdev="$1"
 
-	if export_partdevice bootpart 1; then
+	if is_gpt_dualboot; then
+		export_partdevice_label efipart "EFI system partition" || \
+		export_partdevice_label efipart "EFI System Partition" || {
+			echo "Cannot find 'EFI system partition'" >&2
+			ask_bool 0 "Abort" && exit 1
+			return
+		}
+
+		mkdir -p /tmp/.efi /tmp/.tmp
+		mount -o ro,loop $diskdev /tmp/.tmp
+		mount -o rw,noatime "/dev/$efipart" /tmp/.efi
+		new=$( ls /tmp/.tmp/efi/boot/boot???.efi )
+		old="${new/\/tmp\/.tmp//tmp/.efi}"
+
+		if [ ! -f "$old" ] || ! cmp -s "$old" "$new"; then
+			echo "Bootloader on /dev/$efipart needs to be updated."
+			mkdir -p "$(dirname "$old")"
+			ask_bool 0 "Skip" || cp -a "$new" "$old"
+		else
+			echo "Bootloader on /dev/$efipart does not need to be updated."
+		fi
+
+		umount /tmp/.efi /tmp/.tmp
+	elif export_partdevice bootpart 1; then
 		mkdir -p /tmp/boot
 		mount -o rw,noatime "/dev/$bootpart" /tmp/boot
 		echo "(hd0) /dev/$diskdev" > /tmp/device.map
@@ -164,7 +209,53 @@ platform_do_bootloader_upgrade() {
 }
 
 platform_do_upgrade() {
-	local diskdev partdev diff
+	local _alt bootpart defboot diff diskdev partdev partdevalt part size start
+
+	if is_gpt_dualboot; then
+		# extract the boot sector from the image
+		get_image "$@" | dd of=/tmp/image.bs count=63 bs=512b 2>/dev/null
+
+		export_partdevice_label bootpart openwrt_boot \
+			&& export_partdevice_label partdev openwrt_rootfs \
+			&& export_partdevice_label partdevalt openwrt_rootfs_alt || {
+				echo "Unable to determine upgrade device" >&2
+				return 1
+			}
+
+		grep -q 'root=PARTLABEL=openwrt_rootfs_alt' /proc/cmdline && _alt= || _alt=_alt
+		get_partitions /tmp/image.bs image
+		while read part start size; do
+			case "$part" in
+			1)
+				echo "Extracting bootloader from image..."
+				get_image "$@" | dd of=/tmp/.grub.img ibs="512" obs=1M skip="$start" count="$size" conv=fsync
+			;;
+			2)
+				echo "Writing new kernel to /boot/vmlinuz$_alt..."
+				if [ -n "$_alt" ]; then defboot=1; else defboot=0; fi
+				get_image "$@" | dd of=/tmp/.bootkernel.img ibs="512" obs=1M skip="$start" count="$size" conv=fsync
+				mkdir -p /tmp/boot /tmp/.bootkernel \
+					&& mount -o rw,noatime "/dev/$bootpart" /tmp/boot \
+					&& mount -o ro,loop /tmp/.bootkernel.img /tmp/.bootkernel \
+					&& cp -af /tmp/.bootkernel/boot/vmlinuz /tmp/boot/boot/vmlinuz$_alt \
+					&& grub-editenv /tmp/boot/boot/grub/grubenv set attempt=0 target_slot=$defboot
+				umount /tmp/boot; umount /tmp/.bootkernel; rm -f /tmp/.bootkernel.img
+				sync
+			;;
+			3)
+				[ -n "$_alt" ] && partdev=$partdevalt
+				echo "Writing new rootfs to /dev/$partdev..."
+				get_image "$@" | dd of="/dev/$partdev" ibs="512" obs=1M skip="$start" count="$size" conv=fsync
+			;;
+			esac
+		done < /tmp/partmap.image
+
+		platform_do_bootloader_upgrade /tmp/.grub.img
+		rm -f /tmp/.grub.img /tmp/image.bs /tmp/partmap.image /tmp/sysupgrade.*
+		sync
+
+		return 0
+	fi
 
 	if is_onie_install; then
 		platform_do_upgrade_onie "$1"
