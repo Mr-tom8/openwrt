@@ -1,4 +1,4 @@
-From 18069fd29a5b0d793ef0fafee70f0d57fe770333 Mon Sep 17 00:00:00 2001
+From a4f67fdd2091300df3000b67f8693d5da3e097de Mon Sep 17 00:00:00 2001
 From: Mikhail Kshevetskiy <mikhail.kshevetskiy@iopsys.eu>
 Date: Sun, 7 Jun 2026 03:16:37 +0300
 Subject: [PATCH 01/19] pinctrl: airoha: an7581: add missed gpio32 pin group

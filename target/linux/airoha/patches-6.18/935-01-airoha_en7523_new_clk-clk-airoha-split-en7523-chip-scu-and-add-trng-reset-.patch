@@ -1,4 +1,4 @@
-From 43364efbb2dcd3a131e630737506857753b755a3 Mon Sep 17 00:00:00 2001
+From 6a0f8848699df47fc7da22ddec9914e46d63fff0 Mon Sep 17 00:00:00 2001
 From: Matheus Sampaio Queiroga <srherobrine20@gmail.com>
 Date: Fri, 30 Jan 2026 11:20:30 -0300
 Subject: [PATCH] clk: airoha: split en7523 chip-scu and add trng reset bits
