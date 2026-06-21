@@ -1,0 +1,98 @@
+From: Ahmed Naseef <naseefkm@gmail.com>
+Date: Mon, 22 Jun 2026 10:00:00 +0400
+Subject: [PATCH] pinctrl: airoha: support a single GPIO interrupt bank
+
+The EN7528 GPIO controller implements only one interrupt bank covering
+GPIO0-15. It has no high-bank interrupt registers: the EN7581
+INT1/EDGE1-3/LEVEL1-3 window does not exist and aliases on EN7528, so
+arming or servicing an interrupt for any pin >= 16 would touch registers
+that are not there.
+
+Make the number of interrupt-capable GPIOs part of the per-SoC match
+data (num_irq_pins, where 0 keeps the previous all-pins behaviour) and
+bound the IRQ handler, mask, unmask and set_type to it. EN7528 sets it
+to 16 so only its single GPIO0-15 bank is used; EN7581 and AN7583 keep
+all 64 pins. GPIO in/out is unaffected and stays available on every pin.
+
+Signed-off-by: Benjamin Larsson <benjamin.larsson@genexis.eu>
+Signed-off-by: Ahmed Naseef <naseefkm@gmail.com>
+--- a/drivers/pinctrl/mediatek/pinctrl-airoha.c
++++ b/drivers/pinctrl/mediatek/pinctrl-airoha.c
+@@ -370,6 +370,8 @@ struct airoha_pinctrl_gpiochip {
+ 	const u32 *status;
+ 	const u32 *level;
+ 	const u32 *edge;
++	/* effective interrupt-capable GPIO count, resolved at probe */
++	unsigned int num_irq_pins;
+ 
+ 	u32 irq_type[AIROHA_NUM_PINS];
+ };
+@@ -410,6 +412,8 @@ struct airoha_pinctrl_match_data {
+ 	const unsigned int num_grps;
+ 	const struct airoha_pinctrl_func *funcs;
+ 	const unsigned int num_funcs;
++	/* interrupt-capable GPIOs starting from GPIO0; 0 means all pins */
++	const unsigned int num_irq_pins;
+ 	const struct airoha_pinctrl_confs_info confs_info[AIROHA_PINCTRL_CONFS_MAX];
+ };
+ 
+@@ -2347,7 +2351,7 @@ static void airoha_irq_unmask(struct irq
+ 	u32 val = BIT(2 * offset);
+ 
+ 	gpiochip = irq_data_get_irq_chip_data(data);
+-	if (WARN_ON_ONCE(data->hwirq >= ARRAY_SIZE(gpiochip->irq_type)))
++	if (WARN_ON_ONCE(data->hwirq >= gpiochip->num_irq_pins))
+ 		return;
+ 
+ 	pinctrl = container_of(gpiochip, struct airoha_pinctrl, gpiochip);
+@@ -2383,6 +2387,9 @@ static void airoha_irq_mask(struct irq_d
+ 	struct airoha_pinctrl *pinctrl;
+ 
+ 	gpiochip = irq_data_get_irq_chip_data(data);
++	if (data->hwirq >= gpiochip->num_irq_pins)
++		return;
++
+ 	pinctrl = container_of(gpiochip, struct airoha_pinctrl, gpiochip);
+ 
+ 	regmap_clear_bits(pinctrl->regmap, gpiochip->level[index], mask);
+@@ -2394,7 +2401,7 @@ static int airoha_irq_type(struct irq_da
+ 	struct airoha_pinctrl_gpiochip *gpiochip;
+ 
+ 	gpiochip = irq_data_get_irq_chip_data(data);
+-	if (data->hwirq >= ARRAY_SIZE(gpiochip->irq_type))
++	if (data->hwirq >= gpiochip->num_irq_pins)
+ 		return -EINVAL;
+ 
+ 	if (type == IRQ_TYPE_PROBE) {
+@@ -2411,10 +2418,13 @@ static int airoha_irq_type(struct irq_da
+ static irqreturn_t airoha_irq_handler(int irq, void *data)
+ {
+ 	struct airoha_pinctrl *pinctrl = data;
++	unsigned int nbanks;
+ 	bool handled = false;
+ 	int i;
+ 
+-	for (i = 0; i < ARRAY_SIZE(irq_status_regs); i++) {
++	nbanks = DIV_ROUND_UP(pinctrl->gpiochip.num_irq_pins,
++			      AIROHA_PIN_BANK_SIZE);
++	for (i = 0; i < nbanks; i++) {
+ 		struct gpio_irq_chip *girq = &pinctrl->gpiochip.chip.irq;
+ 		u32 regmap;
+ 		unsigned long status;
+@@ -2981,6 +2991,7 @@ static int airoha_pinctrl_probe(struct p
+ 	pinctrl->grps = data->grps;
+ 	pinctrl->funcs = data->funcs;
+ 	pinctrl->confs_info = data->confs_info;
++	pinctrl->gpiochip.num_irq_pins = data->num_irq_pins ?: AIROHA_NUM_PINS;
+ 
+ 	err = pinctrl_enable(pinctrl->ctrl);
+ 	if (err)
+@@ -3991,6 +4002,8 @@ static const struct airoha_pinctrl_match
+ 	.num_grps = ARRAY_SIZE(en7528_pinctrl_groups),
+ 	.funcs = en7528_pinctrl_funcs,
+ 	.num_funcs = ARRAY_SIZE(en7528_pinctrl_funcs),
++	/* EN7528 has a single interrupt bank covering GPIO0-15 */
++	.num_irq_pins = 16,
+ 	.confs_info = {
+ 		[AIROHA_PINCTRL_CONFS_PULLUP] = {
+ 			.confs = en7528_pinctrl_pullup_conf,
