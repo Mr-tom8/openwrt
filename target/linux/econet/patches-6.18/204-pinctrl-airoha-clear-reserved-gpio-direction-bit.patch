@@ -1,0 +1,48 @@
+From: Ahmed Naseef <naseefkm@gmail.com>
+Date: Sun, 21 Jun 2026 12:30:00 +0400
+Subject: [PATCH] pinctrl: airoha: clear the reserved GPIO direction bit
+
+The GPIO direction register (REG_GPIO_CTRL) uses two bits per pin where
+only the low bit selects the direction and the high bit is reserved. The
+bootloader can leave the reserved bit set (e.g. EN7528 gpio8 powers up
+with 0x00030000), and airoha_pinmux_set_direction only wrote the low
+bit, so the stale reserved bit was never cleared and the pad kept
+ignoring the GPIO data register.
+
+Mask the full two-bit field so the reserved bit is always written as 0,
+while still only setting the direction bit itself.
+
+Suggested-by: Benjamin Larsson <benjamin.larsson@genexis.eu>
+Signed-off-by: Ahmed Naseef <naseefkm@gmail.com>
+--- a/drivers/pinctrl/mediatek/pinctrl-airoha.c
++++ b/drivers/pinctrl/mediatek/pinctrl-airoha.c
+@@ -2552,7 +2552,7 @@ static int airoha_pinmux_set_direction(s
+ 					unsigned int p, bool input)
+ {
+ 	struct airoha_pinctrl *pinctrl = pinctrl_dev_get_drvdata(pctrl_dev);
+-	u32 mask, index;
++	u32 mask, index, offset;
+ 	int err, pin;
+ 
+ 	pin = airoha_convert_pin_to_reg_offset(pctrl_dev, range, p);
+@@ -2567,12 +2567,17 @@ static int airoha_pinmux_set_direction(s
+ 	if (err)
+ 		return err;
+ 
+-	/* set direction */
+-	mask = BIT(2 * (pin % AIROHA_REG_GPIOCTRL_NUM_PIN));
++	/*
++	 * The direction field is two bits per pin (0 = input, 1 = output);
++	 * mask both bits so a stale alternate-function value left by the
++	 * bootloader is cleared, not just the low bit.
++	 */
++	offset = 2 * (pin % AIROHA_REG_GPIOCTRL_NUM_PIN);
++	mask = GENMASK(offset + 1, offset);
+ 	index = pin / AIROHA_REG_GPIOCTRL_NUM_PIN;
+ 	return regmap_update_bits(pinctrl->regmap,
+ 				  pinctrl->gpiochip.dir[index], mask,
+-				  !input ? mask : 0);
++				  !input ? BIT(offset) : 0);
+ }
+ 
+ static const struct pinmux_ops airoha_pmxops = {
